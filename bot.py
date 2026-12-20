@@ -104,17 +104,17 @@ class BookDiscovery:
         seen: set[str] = set()
 
         patterns = (
-            re.compile(r'(?P<title>[^.!?\\n]{2,120}?)\\s+by\\s+(?P<author>[^.!?\\n]{2,100})', re.IGNORECASE),
-            re.compile(r'["“](?P<title>[^"”\\n]{2,120})["”](?:\\s+by\\s+(?P<author>[^.!?\\n]{2,100}))?', re.IGNORECASE),
-            re.compile(r'\\*(?P<title>[^*\\n]{2,120})\\*', re.IGNORECASE),
+            re.compile(r'(?P<title>[^.!?\n]{2,120}?)\s+by\s+(?P<author>[^.!?\n]{2,100})', re.IGNORECASE),
+            re.compile(r'["“](?P<title>[^"”\n]{2,120})["”](?:\s+by\s+(?P<author>[^.!?\n]{2,100}))?', re.IGNORECASE),
+            re.compile(r'\*(?P<title>[^*\n]{2,120})\*', re.IGNORECASE),
         )
 
         for post in posts:
-            content = f"{post['title']}\\n{post['text']}"
+            content = f"{post['title']}\n{post['text']}"
             for pattern in patterns:
                 for match in pattern.finditer(content):
-                    title = match.group("title").strip(" \\t\\r\\n\\\\"'“”*_[]()")
-                    author = (match.groupdict().get("author") or "").strip(" \\t\\r\\n\\\\"'“”*_[]()")
+                    title = match.group("title").strip().strip("\"'“”*_[]()")
+                    author = (match.groupdict().get("author") or "").strip().strip("\"'“”*_[]()")
                     normalized = _normalize(title)
                     if not title or not normalized or normalized in seen:
                         continue
