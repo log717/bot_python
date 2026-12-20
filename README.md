@@ -5,7 +5,7 @@ Bot em Python que consulta publicações do `r/Literature`, extrai menções exp
 ## Configuração
 
 1. Crie uma aplicação/bot no Discord Developer Portal e convide-o ao servidor com permissões para visualizar o canal, enviar mensagens e incorporar links.
-2. Crie credenciais de aplicação no Reddit para acesso de leitura (PRAW).
+3. Crie credenciais de aplicação no Reddit para acesso de leitura (PRAW).
 4. Copie `.env.example` para `.env` e preencha as credenciais reais.
 5. Instale as dependências com `pip install -r requirements.txt`.
 6. Execute `python -m bot`.
