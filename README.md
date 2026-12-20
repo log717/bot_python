@@ -16,11 +16,11 @@ O bot compartilha páginas e links de download disponibilizados pela Gutendex/Pr
 
 ## Histórico de livros publicados
 
-O bot cria automaticamente o banco SQLite no caminho definido por `DATABASE_PATH` (padrão: `data/books.sqlite3`). A tabela `published_books` usa o ID numérico do Project Gutenberg como chave primária, evitando que a mesma edição seja publicada novamente mesmo quando aparece em outra publicação do Reddit ou após reiniciar o bot.
+O histórico é persistido em SQLite e acessado pelo ORM SQLAlchemy 2.x. O schema é definido pelo modelo declarativo `PublishedBook` em `book_store.py`; a tabela `published_books` usa o ID numérico do Project Gutenberg como chave primária e uma constraint para impedir IDs não positivos.
 
-Um livro só entra no histórico depois que o envio do respectivo embed ao Discord é concluído. O banco é persistente: mantenha o arquivo SQLite entre implantações e faça backup dele para preservar o histórico. Se o arquivo for apagado, o bot perde o histórico de publicações.
+O banco é criado automaticamente no caminho definido por `DATABASE_PATH` (padrão: `data/books.sqlite3`). Um livro só entra no histórico depois que o envio do respectivo embed ao Discord é concluído. Mantenha o arquivo SQLite entre implantações e faça backup dele para preservar o histórico. Se o arquivo for apagado, o bot perde o histórico de publicações.
 
-A publicação é serializada dentro de uma única instância do bot para evitar que dois comandos simultâneos publiquem o mesmo livro. Execute apenas uma instância do bot usando o mesmo banco SQLite.
+A publicação é serializada dentro de uma única instância do bot para evitar comandos simultâneos duplicados. A chave primária também protege a persistência contra inserções duplicadas. Execute apenas uma instância do bot usando o mesmo banco SQLite.
 
 ## Variáveis de ambiente
 
@@ -41,7 +41,7 @@ Consulte `.env.example`. Os valores do exemplo são fictícios e não autenticam
 
 ## Testes
 
-Execute os testes do histórico SQLite com:
+Execute os testes do histórico com:
 
 ```bash
 python -m unittest discover -s tests -v
