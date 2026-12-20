@@ -14,6 +14,8 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
+from book_store import PublishedBookStore
+
 load_dotenv()
 
 logging.basicConfig(
@@ -33,6 +35,7 @@ class Settings:
     reddit_client_id: str
     reddit_client_secret: str
     reddit_user_agent: str
+    database_path: str
     max_reddit_posts: int
     max_books_per_run: int
     gutendex_timeout: int
@@ -56,6 +59,7 @@ class Settings:
             reddit_client_id=os.environ["REDDIT_CLIENT_ID"],
             reddit_client_secret=os.environ["REDDIT_CLIENT_SECRET"],
             reddit_user_agent=os.environ["REDDIT_USER_AGENT"],
+            database_path=os.getenv("DATABASE_PATH", "data/books.sqlite3"),
             max_reddit_posts=_bounded_int("MAX_REDDIT_POSTS", 25, 1, 100),
             max_books_per_run=_bounded_int("MAX_BOOKS_PER_RUN", 8, 1, 20),
             gutendex_timeout=_bounded_int("GUTENDEX_TIMEOUT_SECONDS", 15, 3, 60),
@@ -75,8 +79,9 @@ def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
 class BookDiscovery:
     """Collects Reddit recommendations, extracts titles and resolves Gutenberg links."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, published_books: PublishedBookStore) -> None:
         self.settings = settings
+        self.published_books = published_books
         self.reddit = praw.Reddit(
             client_id=settings.reddit_client_id,
             client_secret=settings.reddit_client_secret,
@@ -113,8 +118,8 @@ class BookDiscovery:
             content = f"{post['title']}\n{post['text']}"
             for pattern in patterns:
                 for match in pattern.finditer(content):
-                    title = match.group("title").strip().strip("\"'“”*_[]()")
-                    author = (match.groupdict().get("author") or "").strip().strip("\"'“”*_[]()")
+                    title = match.group("title").strip().strip("\\"'“”*_[]()")
+                    author = (match.groupdict().get("author") or "").strip().strip("\\"'“”*_[]()")
                     normalized = _normalize(title)
                     if not title or not normalized or normalized in seen:
                         continue
@@ -147,6 +152,11 @@ class BookDiscovery:
         if _title_score(target, _normalize(best.get("title", ""))) < 0.55:
             return None
 
+        gutenberg_id = int(best["id"])
+        if self.published_books.is_published(gutenberg_id):
+            logger.info("Livro já publicado; ignorando Gutenberg ID %s", gutenberg_id)
+            return None
+
         formats = best.get("formats", {})
         download_url = (
             formats.get("application/epub+zip")
@@ -159,9 +169,10 @@ class BookDiscovery:
 
         authors = ", ".join(author.get("name", "") for author in best.get("authors", []))
         return {
+            "gutenberg_id": gutenberg_id,
             "title": best.get("title", book["title"]),
             "author": authors or book["author"] or "Autor não identificado",
-            "gutenberg_url": f"https://www.gutenberg.org/ebooks/{best['id']}",
+            "gutenberg_url": f"https://www.gutenberg.org/ebooks/{gutenberg_id}",
             "download_url": download_url,
             "reddit_title": book["title"],
         }
@@ -199,7 +210,9 @@ class LiteratureBot(commands.Bot):
         intents = discord.Intents.default()
         super().__init__(command_prefix="!", intents=intents)
         self.settings = settings
-        self.discovery = BookDiscovery(settings)
+        self.published_books = PublishedBookStore(settings.database_path)
+        self.discovery = BookDiscovery(settings, self.published_books)
+        self.publication_lock = asyncio.Lock()
 
     async def setup_hook(self) -> None:
         if self.settings.guild_id:
@@ -221,24 +234,16 @@ async def on_ready() -> None:
     logger.info("Bot conectado como %s", bot.user)
 
 
-@bot.tree.command(
-    name="literature",
-    description="Busca livros mencionados no r/Literature e encontra edições no Project Gutenberg.",
-)
-@app_commands.describe(limit="Quantidade máxima de livros a publicar (1 a 10).")
-@app_commands.checks.cooldown(1, 60)
-async def literature(
+async def _publish_new_books(
     interaction: discord.Interaction,
-    limit: app_commands.Range[int, 1, 10] = 5,
+    limit: int,
 ) -> None:
-    await interaction.response.defer(thinking=True)
-
     try:
         matches, post_count = await asyncio.to_thread(bot.discovery.discover)
     except Exception:
         logger.exception("Falha durante a descoberta de livros")
         await interaction.followup.send(
-            "Não consegui consultar o Reddit ou a Gutendex desta vez. Verifique os logs.",
+            "Não consegui consultar o Reddit, a Gutendex ou o histórico SQLite desta vez. Verifique os logs.",
             ephemeral=True,
         )
         return
@@ -246,8 +251,8 @@ async def literature(
     matches = matches[: min(limit, settings.max_books_per_run)]
     if not matches:
         await interaction.followup.send(
-            f"Consultei {post_count} publicações, mas não encontrei correspondências "
-            "confiáveis no catálogo do Project Gutenberg.",
+            f"Consultei {post_count} publicações, mas não encontrei livros novos "
+            "com correspondências confiáveis no catálogo do Project Gutenberg.",
             ephemeral=True,
         )
         return
@@ -270,9 +275,10 @@ async def literature(
         return
 
     await channel.send(
-        f"📚 **Livros encontrados a partir de r/Literature** "
+        f"📚 **Livros novos encontrados a partir de r/Literature** "
         f"({len(matches)} resultado(s), {post_count} publicação(ões) analisada(s))"
     )
+    published_count = 0
     for book in matches:
         embed = discord.Embed(
             title=book["title"][:256],
@@ -283,12 +289,31 @@ async def literature(
         )
         embed.set_footer(text="Fonte de descoberta: r/Literature · Catálogo: Project Gutenberg")
         await channel.send(embed=embed)
+        # Persist only after Discord confirms that the message was sent.
+        await asyncio.to_thread(bot.published_books.mark_published, book)
+        published_count += 1
 
-    confirmation = f"Publiquei {len(matches)} livro(s) em <#{channel.id}>."
+    confirmation = f"Publiquei {published_count} livro(s) novo(s) em <#{channel.id}>."
     await interaction.followup.send(
         confirmation,
         ephemeral=(channel.id != interaction.channel_id),
     )
+
+
+@bot.tree.command(
+    name="literature",
+    description="Busca livros novos mencionados no r/Literature e encontra edições no Project Gutenberg.",
+)
+@app_commands.describe(limit="Quantidade máxima de livros novos a publicar (1 a 10).")
+@app_commands.checks.cooldown(1, 60)
+async def literature(
+    interaction: discord.Interaction,
+    limit: app_commands.Range[int, 1, 10] = 5,
+) -> None:
+    await interaction.response.defer(thinking=True)
+    # Serialize searches in this bot process so concurrent commands cannot publish duplicates.
+    async with bot.publication_lock:
+        await _publish_new_books(interaction, limit)
 
 
 @literature.error
