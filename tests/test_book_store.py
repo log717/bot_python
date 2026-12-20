@@ -1,9 +1,10 @@
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from book_store import PublishedBookStore
+from sqlalchemy import func, select
+
+from book_store import PublishedBook, PublishedBookStore
 
 
 class PublishedBookStoreTests(unittest.TestCase):
@@ -18,6 +19,7 @@ class PublishedBookStoreTests(unittest.TestCase):
                 "author": "Jane Austen",
             }))
             self.assertTrue(store.is_published(1342))
+            store.dispose()
 
     def test_duplicate_gutenberg_id_is_not_inserted_twice(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -31,24 +33,29 @@ class PublishedBookStoreTests(unittest.TestCase):
             self.assertTrue(store.mark_published(book))
             self.assertFalse(store.mark_published(book))
 
-            with sqlite3.connect(store.database_path) as connection:
-                count = connection.execute(
-                    "SELECT COUNT(*) FROM published_books WHERE gutenberg_id = ?",
-                    (1342,),
-                ).fetchone()[0]
+            with store._sessions() as session:
+                count = session.scalar(
+                    select(func.count()).select_from(PublishedBook).where(
+                        PublishedBook.gutenberg_id == 1342
+                    )
+                )
             self.assertEqual(count, 1)
+            store.dispose()
 
     def test_published_books_survive_store_recreation(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = str(Path(directory) / "books.sqlite3")
-            PublishedBookStore(database_path).mark_published({
+            store = PublishedBookStore(database_path)
+            store.mark_published({
                 "gutenberg_id": 1342,
                 "title": "Pride and Prejudice",
                 "author": "Jane Austen",
             })
+            store.dispose()
 
             reopened_store = PublishedBookStore(database_path)
             self.assertTrue(reopened_store.is_published(1342))
+            reopened_store.dispose()
 
     def test_non_positive_gutenberg_id_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -60,6 +67,7 @@ class PublishedBookStoreTests(unittest.TestCase):
                     "title": "Invalid",
                     "author": "Unknown",
                 })
+            store.dispose()
 
 
 if __name__ == "__main__":
