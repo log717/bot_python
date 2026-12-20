@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -14,7 +13,6 @@ import requests
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-from openai import OpenAI
 
 load_dotenv()
 
@@ -35,8 +33,6 @@ class Settings:
     reddit_client_id: str
     reddit_client_secret: str
     reddit_user_agent: str
-    openai_api_key: str
-    openai_model: str
     max_reddit_posts: int
     max_books_per_run: int
     gutendex_timeout: int
@@ -48,7 +44,6 @@ class Settings:
             "REDDIT_CLIENT_ID",
             "REDDIT_CLIENT_SECRET",
             "REDDIT_USER_AGENT",
-            "OPENAI_API_KEY",
         )
         missing = [key for key in required if not os.getenv(key)]
         if missing:
@@ -61,8 +56,6 @@ class Settings:
             reddit_client_id=os.environ["REDDIT_CLIENT_ID"],
             reddit_client_secret=os.environ["REDDIT_CLIENT_SECRET"],
             reddit_user_agent=os.environ["REDDIT_USER_AGENT"],
-            openai_api_key=os.environ["OPENAI_API_KEY"],
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
             max_reddit_posts=_bounded_int("MAX_REDDIT_POSTS", 25, 1, 100),
             max_books_per_run=_bounded_int("MAX_BOOKS_PER_RUN", 8, 1, 20),
             gutendex_timeout=_bounded_int("GUTENDEX_TIMEOUT_SECONDS", 15, 3, 60),
@@ -89,7 +82,6 @@ class BookDiscovery:
             client_secret=settings.reddit_client_secret,
             user_agent=settings.reddit_user_agent,
         )
-        self.openai = OpenAI(api_key=settings.openai_api_key)
         self.http = requests.Session()
         self.http.headers.update({"User-Agent": "LiteratureDiscordBot/1.0"})
 
@@ -107,42 +99,31 @@ class BookDiscovery:
         return posts
 
     def _extract_books(self, posts: list[dict[str, str]]) -> list[dict[str, str]]:
-        if not posts:
-            return []
-
-        response = self.openai.chat.completions.create(
-            model=self.settings.openai_model,
-            temperature=0,
-            response_format={"type": "json_object"},
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Extraia livros explicitamente mencionados nas publicações. "
-                        "Retorne JSON com a chave 'books', uma lista de objetos "
-                        "{'title': string, 'author': string}. Não invente títulos "
-                        "ou autores; use string vazia quando o autor não estiver claro. "
-                        "Deduplicate os livros."
-                    ),
-                },
-                {"role": "user", "content": json.dumps(posts, ensure_ascii=False)},
-            ],
-        )
-        raw = response.choices[0].message.content or '{"books":[]}'
-        payload = json.loads(raw)
-        books = payload.get("books", [])
-        cleaned: list[dict[str, str]] = []
+        """Extract explicitly formatted book titles without an external AI service."""
+        books: list[dict[str, str]] = []
         seen: set[str] = set()
-        for item in books:
-            title = str(item.get("title", "")).strip()
-            author = str(item.get("author", "")).strip()
-            key = _normalize(title)
-            if title and key and key not in seen:
-                seen.add(key)
-                cleaned.append({"title": title[:200], "author": author[:160]})
-            if len(cleaned) >= self.settings.max_books_per_run:
-                break
-        return cleaned
+
+        patterns = (
+            re.compile(r'(?P<title>[^.!?\n]{2,120}?)\s+by\s+(?P<author>[^.!?\n]{2,100})', re.IGNORECASE),
+            re.compile(r'["“](?P<title>[^"”\n]{2,120})["”](?:\s+by\s+(?P<author>[^.!?\n]{2,100}))?', re.IGNORECASE),
+            re.compile(r'\*(?P<title>[^*\n]{2,120})\*', re.IGNORECASE),
+        )
+
+        for post in posts:
+            content = f"{post['title']}\n{post['text']}"
+            for pattern in patterns:
+                for match in pattern.finditer(content):
+                    title = match.group("title").strip().strip("\"'“”*_[]()")
+                    author = (match.groupdict().get("author") or "").strip().strip("\"'“”*_[]()")
+                    normalized = _normalize(title)
+                    if not title or not normalized or normalized in seen:
+                        continue
+                    seen.add(normalized)
+                    books.append({"title": title[:200], "author": author[:160]})
+                    if len(books) >= self.settings.max_books_per_run:
+                        return books
+
+        return books
 
     def _find_gutenberg(self, book: dict[str, str]) -> dict[str, Any] | None:
         query = " ".join(part for part in (book["title"], book["author"]) if part)
@@ -257,7 +238,7 @@ async def literature(
     except Exception:
         logger.exception("Falha durante a descoberta de livros")
         await interaction.followup.send(
-            "Não consegui consultar o Reddit ou a OpenAI desta vez. Verifique os logs.",
+            "Não consegui consultar o Reddit ou a Gutendex desta vez. Verifique os logs.",
             ephemeral=True,
         )
         return
