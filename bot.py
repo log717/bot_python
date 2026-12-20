@@ -303,11 +303,11 @@ async def literature(
         embed.set_footer(text="Fonte de descoberta: r/Literature · Catálogo: Project Gutenberg")
         await channel.send(embed=embed)
 
-    if channel.id != interaction.channel_id:
-        await interaction.followup.send(
-            f"Publiquei {len(matches)} livro(s) em <#{channel.id}>.",
-            ephemeral=True,
-        )
+    confirmation = f"Publiquei {len(matches)} livro(s) em <#{channel.id}>."
+    await interaction.followup.send(
+        confirmation,
+        ephemeral=(channel.id != interaction.channel_id),
+    )
 
 
 @literature.error
